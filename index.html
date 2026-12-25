@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Cine para dos</title>
+<style>
+body{margin:0;background:#111;color:#eee;font-family:system-ui;text-align:center}
+button,input{font-size:16px;padding:9px;margin:3px;border-radius:8px;border:0}
+video{background:#000;min-width:0;min-height:0}
+#stage{display:flex;flex-direction:column}
+#screen{position:relative}
+#movie{width:100%;height:40vh;object-fit:contain}
+#cams{display:flex;gap:4px}#cams video{width:50%;height:25vh;object-fit:cover}
+#bar{display:flex;align-items:center;justify-content:center}#seek{flex:1}
+#stage.full{position:fixed;inset:0;background:#000;z-index:9}
+.full #screen{flex:1;display:flex;flex-direction:column;min-height:0}
+.full #movie{flex:1;height:0}
+@media(orientation:landscape){
+ .full{flex-direction:row!important}.full #screen{min-width:0}
+ .full #cams{flex-direction:column;width:22vw}.full #cams video{width:100%;height:0;flex:1}}
+</style></head><body>
+<div id="setup"><h3>Cine para dos</h3>
+<label>1. Elige el video: <input type="file" id="file" accept="video/*"></label><br>
+2. <button id="create">Crear sala</button> o <input id="code" size="7" inputmode="numeric" placeholder="Código"><button id="join">Unirme</button></div>
+<p id="status"></p>
+<div id="stage"><div id="screen"><video id="movie" playsinline preload="auto"></video>
+<div id="bar"><button id="back">-10</button><button id="play">▶</button><button id="fwd">+10</button><input type="range" id="seek" min="0" value="0" step="1"><button id="fs">⛶</button></div></div>
+<div id="cams"><video id="other" autoplay playsinline></video><video id="me" autoplay playsinline muted></video></div></div>
+<button id="again">Reconectar cámaras</button>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),say=t=>$('status').textContent=t,movie=$('movie');
+let peer,conn,call,stream,host,busy;
+$('file').onchange=()=>{const f=$('file').files[0];if(f){movie.src=URL.createObjectURL(f);say('Video cargado.')}};
+movie.onerror=()=>say('Este celular no puede reproducir ese video. Conviértelo a MP4 (H.264).');
+async function start(isHost){
+  if(busy)return;const num=$('code').value.trim();
+  if(!isHost&&!/^\d{6}$/.test(num))return say('El código tiene 6 números.');
+  busy=true;host=isHost;
+  try{stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:320},height:{ideal:240},frameRate:{max:15}},audio:{echoCancellation:true,noiseSuppression:true}})}
+  catch(e){busy=false;return say('Permite la cámara y el micrófono.')}
+  $('me').srcObject=stream;
+  const code=String(Math.floor(100000+Math.random()*900000));
+  peer=host?new Peer('cine2-'+code):new Peer();
+  say('Conectando…');
+  peer.on('open',()=>{if(host)say('Tu código: '+code);else link(peer.connect('cine2-'+num,{reliable:true}))});
+  peer.on('connection',c=>link(c));
+  peer.on('call',c=>{c.answer(stream);watch(c)});
+  peer.on('disconnected',()=>setTimeout(()=>{if(!peer.destroyed)peer.reconnect()},2000));
+  peer.on('error',e=>{say('Error: '+e.type+'. Si no conecta, recarguen.');if(!host&&(!conn||!conn.open)){busy=false;peer.destroy()}});
+}
+$('create').onclick=()=>start(true);$('join').onclick=()=>start(false);
+function link(c){
+  conn=c;
+  c.on('open',()=>{say('Conectados.');$('setup').querySelectorAll('button,#code').forEach(b=>b.disabled=true);if(!host)dial()});
+  c.on('data',apply);
+  c.on('close',()=>{movie.pause();say('Se desconectó la otra persona. Recarguen los dos.')});
+}
+function dial(){if(call)call.close();watch(peer.call(conn.peer,stream))}
+function watch(c){
+  call=c;
+  c.on('stream',s=>{const v=$('other');if(v.srcObject!==s)v.srcObject=s;v.play().catch(()=>say('Toca el video de la otra persona.'));
+    setTimeout(()=>c.peerConnection&&c.peerConnection.getSenders().forEach(x=>{if(x.track&&x.track.kind=='video'){const p=x.getParameters();if(p.encodings&&p.encodings[0]){p.encodings[0].maxBitrate=200000;x.setParameters(p).catch(()=>{})}}}),1000)});
+}
+const open=()=>conn&&conn.open;
+$('again').onclick=()=>{if(!open())return say('Aún no están conectados.');host?conn.send({t:'redial'}):dial()};
+$('other').onclick=()=>$('other').play();
+function run(a,time){
+  if(Math.abs(movie.currentTime-time)>1)movie.currentTime=time;
+  if(a=='play')movie.play().catch(()=>say('Toca ▶ para reproducir.'));
+  if(a=='pause')movie.pause();
+}
+function apply(m){if(m.t=='redial')dial();else if(movie.src)run(m.t,m.time);else say('Falta que elijas el video.')}
+function act(t,time){
+  if(!movie.src)return say('Primero elige el video.');
+  run(t,time);if(open())conn.send({t,time});
+}
+$('play').onclick=()=>act(movie.paused?'play':'pause',movie.currentTime);
+const state=()=>movie.paused?'pause':'play';
+$('back').onclick=()=>act(state(),Math.max(0,movie.currentTime-10));
+$('fwd').onclick=()=>act(state(),Math.min(movie.duration||0,movie.currentTime+10));
+$('seek').onchange=()=>act(state(),+$('seek').value);
+movie.onloadedmetadata=()=>$('seek').max=movie.duration;
+movie.ontimeupdate=()=>$('seek').value=movie.currentTime;
+movie.onplay=()=>$('play').textContent='❚❚';movie.onpause=()=>$('play').textContent='▶';
+movie.onplaying=()=>['other','me'].forEach(i=>{if($(i).srcObject)$(i).play().catch(()=>{})});
+$('fs').onclick=async()=>{
+  const on=$('stage').classList.toggle('full');
+  try{if(on){await $('stage').requestFullscreen();await screen.orientation.lock('landscape')}else if(document.fullscreenElement)await document.exitFullscreen()}catch(e){}
+};
+document.onfullscreenchange=()=>{if(!document.fullscreenElement)$('stage').classList.remove('full')};
+</script></body></html>
